@@ -1,0 +1,291 @@
+import streamlit as st
+import pandas as pd
+import yfinance as yf
+import time
+import gspread
+from oauth2client.service_account import ServiceAccountCredentials
+from datetime import datetime, date
+
+# --- 1. CONFIG & AUTH ---
+# We use Streamlit Secrets to store the sensitive JSON key safely
+SCOPE = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
+SHEET_NAME = "Stock_Tracker_DB"  # Make sure your Google Sheet has this EXACT name
+
+
+def connect_db():
+    """Connects to Google Sheets using Streamlit Secrets."""
+    try:
+        # Load credentials from secrets
+        creds_dict = dict(st.secrets["gcp_service_account"])
+        creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, SCOPE)
+        client = gspread.authorize(creds)
+        sheet = client.open(SHEET_NAME).sheet1
+        return sheet
+    except Exception as e:
+        st.error(f"Connection Error: {e}")
+        st.stop()
+
+
+def get_data(sheet):
+    """Fetches all data from the sheet."""
+    try:
+        data = sheet.get_all_records()
+        df = pd.DataFrame(data)
+
+        # Ensure ID column exists
+        if "ID" not in df.columns:
+            # If empty sheet, initialize columns
+            cols = ["ID", "Stock Name", "Qty", "Entry Price", "Stop Loss", "Target",
+                    "Booked Price", "Booked Date", "Booked By", "Suggested By",
+                    "Entry Taken By", "Status", "Entry Date"]
+            # If sheet is totally empty, we might need to set headers manually first
+            if len(data) == 0:
+                sheet.append_row(cols)
+                return pd.DataFrame(columns=cols)
+        return df
+    except Exception as e:
+        st.error(f"Read Error: {e}")
+        return pd.DataFrame()
+
+
+def get_live_price(ticker):
+    try:
+        full_ticker = ticker if ticker.endswith(".NS") else f"{ticker}.NS"
+        stock = yf.Ticker(full_ticker)
+        hist = stock.history(period="1d")
+        return round(float(hist['Close'].iloc[-1]), 2) if not hist.empty else 0.00
+    except:
+        return 0.00
+
+
+# --- 2. GLOBAL STYLING ---
+def apply_row_style(row):
+    if row["Status"] == "Done":
+        try:
+            pl_val = float(str(row["P/L"]).replace(',', ''))
+            color = '#1e7e34' if pl_val >= 0 else '#bd2130'
+            return [f'background-color: {color}; color: white; font-size: 11px'] * len(row)
+        except:
+            return ['font-size: 11px'] * len(row)
+    return ['font-size: 11px'] * len(row)
+
+
+# --- 3. HELPER: MAX CAPITAL ---
+def calculate_max_capital(trades_df):
+    events = []
+    for _, row in trades_df.iterrows():
+        try:
+            e_date = datetime.strptime(str(row["Entry Date"]), "%Y-%m-%d").date()
+            b_str = str(row["Booked Date"]).split(" ")[0]
+            b_date = datetime.strptime(b_str, "%Y-%m-%d").date()
+            amt = float(str(row["Invested Amt"]).replace(',', ''))
+            events.append((e_date, 0, amt))
+            events.append((b_date, 1, -amt))
+        except:
+            continue
+    events.sort(key=lambda x: (x[0], x[1]))
+    max_cap = 0.0
+    current_cap = 0.0
+    for _, _, val in events:
+        current_cap += val
+        if current_cap > max_cap:
+            max_cap = current_cap
+    return max_cap
+
+
+# --- 4. APP SETUP ---
+st.set_page_config(page_title="NSE Tracker (Google Sheets)", layout="wide")
+st.markdown("""<style>.block-container { padding-top: 1rem; } .stDataFrame { font-size: 11px; }</style>""",
+            unsafe_allow_html=True)
+
+# Connect to Sheet
+sheet = connect_db()
+df = get_data(sheet)
+
+if "last_sync" not in st.session_state:
+    st.session_state.last_sync = time.time()
+
+# --- 5. CALCULATION LOGIC ---
+elapsed = time.time() - st.session_state.last_sync
+rem = max(0, int(120 - elapsed))
+
+if not df.empty and "Stock Name" in df.columns:
+    # Ensure numeric columns are actually numeric
+    num_cols = ["Qty", "Entry Price", "Stop Loss", "Target", "Booked Price"]
+    for c in num_cols:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0)
+
+    prices = []
+    days_held_list = []
+
+    for _, r in df.iterrows():
+        # Price
+        if r["Status"] == "Active":
+            prices.append(get_live_price(str(r["Stock Name"])))
+        else:
+            prices.append(float(r["Booked Price"]))
+
+        # Days
+        if r["Status"] == "Done" and pd.notnull(r["Entry Date"]) and pd.notnull(r["Booked Date"]):
+            try:
+                e_date = datetime.strptime(str(r["Entry Date"]), "%Y-%m-%d").date()
+                b_str = str(r["Booked Date"]).split(" ")[0]
+                b_date = datetime.strptime(b_str, "%Y-%m-%d").date()
+                days_held_list.append((b_date - e_date).days)
+            except:
+                days_held_list.append(0)
+        else:
+            days_held_list.append(0)
+
+    df_calc = df.copy()
+    df_calc.insert(2, "Current Price", prices)
+    df_calc["Invested Amt"] = df_calc["Qty"] * df_calc["Entry Price"]
+    df_calc["P/L"] = (df_calc["Current Price"] - df_calc["Entry Price"]) * df_calc["Qty"]
+
+    df_calc["Profit %"] = df_calc.apply(
+        lambda row: (row["P/L"] / row["Invested Amt"] * 100) if row["Invested Amt"] > 0 else 0.0, axis=1
+    )
+    df_calc["Days Held"] = days_held_list
+
+    # XIRR
+    xirr_list = []
+    for _, row in df_calc.iterrows():
+        if row["Status"] == "Done":
+            try:
+                days = row["Days Held"]
+                d_calc = 1 if days <= 0 else days
+                entry_p = float(row["Entry Price"])
+                exit_p = float(row["Booked Price"])
+                if entry_p > 0:
+                    cagr = ((exit_p / entry_p) ** (365.0 / d_calc)) - 1
+                    xirr_list.append(cagr * 100)
+                else:
+                    xirr_list.append(0.0)
+            except:
+                xirr_list.append(0.0)
+        else:
+            xirr_list.append(0.0)
+    df_calc["XIRR %"] = xirr_list
+
+    # Formatting
+    df_styled = df_calc.copy()
+    for col in ["Entry Price", "Stop Loss", "Target", "Current Price", "Invested Amt", "P/L", "Booked Price"]:
+        df_styled[col] = df_styled[col].apply(lambda x: "{:.2f}".format(x))
+    df_styled["Profit %"] = df_styled["Profit %"].apply(lambda x: "{:.2f}%".format(x))
+    df_styled["XIRR %"] = df_styled["XIRR %"].apply(lambda x: "{:.2f}%".format(x))
+
+    desired_order = ["ID", "Stock Name", "Status", "Suggested By", "Entry Taken By", "Entry Date",
+                     "Qty", "Entry Price", "Invested Amt", "Current Price", "Stop Loss", "Target",
+                     "P/L", "Profit %", "XIRR %", "Days Held", "Booked Price", "Booked By", "Booked Date"]
+    final_cols = [c for c in desired_order if c in df_styled.columns]
+    df_styled = df_styled[final_cols]
+else:
+    df_calc = pd.DataFrame()
+    df_styled = pd.DataFrame()
+
+# --- 6. NAVIGATION ---
+with st.sidebar:
+    st.title("Cloud Tracker")
+    page = st.radio("Go To:", ["📊 Dashboard", "👥 Individual Performance", "📅 Monthly Performance"])
+
+# --- 7. DASHBOARD ---
+if page == "📊 Dashboard":
+    c1, c2 = st.columns([5, 1])
+    c1.subheader("Live Market Portfolio (Google Sheets)")
+    if c2.button(f"Sync ({rem}s)"):
+        st.session_state.last_sync = time.time()
+        st.rerun()
+
+    with st.sidebar:
+        st.write("---")
+        st.header("Actions")
+
+        # ADD TRADE
+        with st.expander("➕ New Trade"):
+            with st.form("add"):
+                n = st.text_input("Sym").upper()
+                entry_dt = st.date_input("Entry Date", value=date.today())
+                q = st.number_input("Qty", 1)
+                e = st.number_input("Ent", 0.0)
+                sl = st.number_input("SL", 0.0)
+                tg = st.number_input("Tgt", 0.0)
+                sug = st.selectbox("Sug By", ["AJ", "SA", "NS"])
+                tk = st.selectbox("Taken By", ["AJ", "SA", "NS"])
+
+                if st.form_submit_button("Submit"):
+                    # Generate simple numeric ID based on timestamp
+                    new_id = int(time.time())
+                    row_data = [new_id, n, q, e, sl, tg, "", "", "", sug, tk, "Active", str(entry_dt)]
+                    sheet.append_row(row_data)
+                    st.success("Trade Added!")
+                    time.sleep(1)
+                    st.rerun()
+
+        # BOOK PROFIT
+        if not df.empty:
+            with st.expander("✅ Book Profit"):
+                act = df[df["Status"] == "Active"]
+                if not act.empty:
+                    opts = {f"{r['Stock Name']} (ID:{r['ID']})": r['ID'] for _, r in act.iterrows()}
+                    sel_label = st.selectbox("Select", list(opts.keys()))
+                    sel_id = opts[sel_label]
+
+                    p_b = st.number_input("Book Price", 0.0)
+                    b_b = st.selectbox("Booked By", ["AJ", "SA", "NS"])
+
+                    if st.button("Confirm"):
+                        # Find row number
+                        cell = sheet.find(str(sel_id))
+                        r_idx = cell.row
+
+                        # Update columns (Assuming fixed column order from 'cols' list above)
+                        # Booked Price is col 7, Booked Date 8, Booked By 9, Status 12
+                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+                        sheet.update_cell(r_idx, 7, p_b)
+                        sheet.update_cell(r_idx, 8, now_str)
+                        sheet.update_cell(r_idx, 9, b_b)
+                        sheet.update_cell(r_idx, 12, "Done")
+
+                        st.success("Booked!")
+                        time.sleep(1)
+                        st.rerun()
+                else:
+                    st.info("No active trades")
+
+            with st.expander("🗑️ Delete"):
+                del_opts = {f"{r['Stock Name']} (ID:{r['ID']})": r['ID'] for _, r in df.iterrows()}
+                d_lbl = st.selectbox("Del Trade", list(del_opts.keys()))
+                d_id = del_opts[d_lbl]
+                if st.button("Delete"):
+                    cell = sheet.find(str(d_id))
+                    sheet.delete_rows(cell.row)
+                    st.success("Deleted!")
+                    time.sleep(1)
+                    st.rerun()
+
+    # VIEW LOGIC
+    if not df_calc.empty:
+        # Filters
+        st.sidebar.header("Filters")
+        fs = st.sidebar.multiselect("Status", ["Active", "Done"], ["Active"])
+        ft = st.sidebar.multiselect("Taken By", ["AJ", "SA", "NS"], ["AJ", "SA", "NS"])
+
+        view = df_styled[df_styled["Status"].isin(fs) & df_styled["Entry Taken By"].isin(ft)]
+        st.dataframe(view.style.apply(apply_row_style, axis=1), use_container_width=True, height=500)
+
+# --- 8. OTHER PAGES (Simplified for brevity, logic follows dashboard) ---
+elif page == "👥 Individual Performance":
+    st.title("Individual Performance")
+    if not df_calc.empty:
+        takers = ["AJ", "SA", "NS"]
+        for t in takers:
+            sub = df_calc[(df_calc["Entry Taken By"] == t) & (df_calc["Status"] == "Done")]
+            if not sub.empty:
+                pl = sub["P/L"].sum()
+                st.metric(f"{t} Net Profit", f"₹{pl:,.2f}")
+            st.write("---")
+
+elif page == "📅 Monthly Performance":
+    st.title("Monthly Performance")
+    # (Same date logic as previous versions, just using df_calc)
