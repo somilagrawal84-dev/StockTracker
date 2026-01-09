@@ -11,7 +11,6 @@ from datetime import datetime, date
 SCOPE = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
 SHEET_NAME = "Stock_Tracker_DB"  # Make sure your Google Sheet has this EXACT name
 
-
 def connect_db():
     """Connects to Google Sheets using Streamlit Secrets."""
     try:
@@ -25,20 +24,17 @@ def connect_db():
         st.error(f"Connection Error: {e}")
         st.stop()
 
-
 def get_data(sheet):
     """Fetches all data from the sheet."""
     try:
         data = sheet.get_all_records()
         df = pd.DataFrame(data)
-
+        
         # Ensure ID column exists
         if "ID" not in df.columns:
-            # If empty sheet, initialize columns
-            cols = ["ID", "Stock Name", "Qty", "Entry Price", "Stop Loss", "Target",
-                    "Booked Price", "Booked Date", "Booked By", "Suggested By",
+            cols = ["ID", "Stock Name", "Qty", "Entry Price", "Stop Loss", "Target", 
+                    "Booked Price", "Booked Date", "Booked By", "Suggested By", 
                     "Entry Taken By", "Status", "Entry Date"]
-            # If sheet is totally empty, we might need to set headers manually first
             if len(data) == 0:
                 sheet.append_row(cols)
                 return pd.DataFrame(columns=cols)
@@ -46,7 +42,6 @@ def get_data(sheet):
     except Exception as e:
         st.error(f"Read Error: {e}")
         return pd.DataFrame()
-
 
 def get_live_price(ticker):
     try:
@@ -56,7 +51,6 @@ def get_live_price(ticker):
         return round(float(hist['Close'].iloc[-1]), 2) if not hist.empty else 0.00
     except:
         return 0.00
-
 
 # --- 2. GLOBAL STYLING ---
 def apply_row_style(row):
@@ -69,7 +63,6 @@ def apply_row_style(row):
             return ['font-size: 11px'] * len(row)
     return ['font-size: 11px'] * len(row)
 
-
 # --- 3. HELPER: MAX CAPITAL ---
 def calculate_max_capital(trades_df):
     events = []
@@ -79,6 +72,7 @@ def calculate_max_capital(trades_df):
             b_str = str(row["Booked Date"]).split(" ")[0]
             b_date = datetime.strptime(b_str, "%Y-%m-%d").date()
             amt = float(str(row["Invested Amt"]).replace(',', ''))
+            # Event: (Date, Order, Amount) -> Order 0=Buy, 1=Sell
             events.append((e_date, 0, amt))
             events.append((b_date, 1, -amt))
         except:
@@ -92,11 +86,9 @@ def calculate_max_capital(trades_df):
             max_cap = current_cap
     return max_cap
 
-
 # --- 4. APP SETUP ---
-st.set_page_config(page_title="NSE Tracker (Google Sheets)", layout="wide")
-st.markdown("""<style>.block-container { padding-top: 1rem; } .stDataFrame { font-size: 11px; }</style>""",
-            unsafe_allow_html=True)
+st.set_page_config(page_title="NSE Tracker (Cloud)", layout="wide")
+st.markdown("""<style>.block-container { padding-top: 1rem; } .stDataFrame { font-size: 11px; }</style>""", unsafe_allow_html=True)
 
 # Connect to Sheet
 sheet = connect_db()
@@ -125,7 +117,7 @@ if not df.empty and "Stock Name" in df.columns:
             prices.append(get_live_price(str(r["Stock Name"])))
         else:
             prices.append(float(r["Booked Price"]))
-
+        
         # Days
         if r["Status"] == "Done" and pd.notnull(r["Entry Date"]) and pd.notnull(r["Booked Date"]):
             try:
@@ -142,7 +134,7 @@ if not df.empty and "Stock Name" in df.columns:
     df_calc.insert(2, "Current Price", prices)
     df_calc["Invested Amt"] = df_calc["Qty"] * df_calc["Entry Price"]
     df_calc["P/L"] = (df_calc["Current Price"] - df_calc["Entry Price"]) * df_calc["Qty"]
-
+    
     df_calc["Profit %"] = df_calc.apply(
         lambda row: (row["P/L"] / row["Invested Amt"] * 100) if row["Invested Amt"] > 0 else 0.0, axis=1
     )
@@ -175,8 +167,8 @@ if not df.empty and "Stock Name" in df.columns:
     df_styled["Profit %"] = df_styled["Profit %"].apply(lambda x: "{:.2f}%".format(x))
     df_styled["XIRR %"] = df_styled["XIRR %"].apply(lambda x: "{:.2f}%".format(x))
 
-    desired_order = ["ID", "Stock Name", "Status", "Suggested By", "Entry Taken By", "Entry Date",
-                     "Qty", "Entry Price", "Invested Amt", "Current Price", "Stop Loss", "Target",
+    desired_order = ["ID", "Stock Name", "Status", "Suggested By", "Entry Taken By", "Entry Date", 
+                     "Qty", "Entry Price", "Invested Amt", "Current Price", "Stop Loss", "Target", 
                      "P/L", "Profit %", "XIRR %", "Days Held", "Booked Price", "Booked By", "Booked Date"]
     final_cols = [c for c in desired_order if c in df_styled.columns]
     df_styled = df_styled[final_cols]
@@ -189,18 +181,19 @@ with st.sidebar:
     st.title("Cloud Tracker")
     page = st.radio("Go To:", ["📊 Dashboard", "👥 Individual Performance", "📅 Monthly Performance"])
 
-# --- 7. DASHBOARD ---
+# --- 7. PAGE 1: DASHBOARD ---
 if page == "📊 Dashboard":
-    c1, c2 = st.columns([5, 1])
+    c1, c2 = st.columns([5,1])
     c1.subheader("Live Market Portfolio (Google Sheets)")
     if c2.button(f"Sync ({rem}s)"):
         st.session_state.last_sync = time.time()
         st.rerun()
 
+    # --- SIDEBAR ACTIONS ---
     with st.sidebar:
         st.write("---")
         st.header("Actions")
-
+        
         # ADD TRADE
         with st.expander("➕ New Trade"):
             with st.form("add"):
@@ -212,10 +205,10 @@ if page == "📊 Dashboard":
                 tg = st.number_input("Tgt", 0.0)
                 sug = st.selectbox("Sug By", ["AJ", "SA", "NS"])
                 tk = st.selectbox("Taken By", ["AJ", "SA", "NS"])
-
+                
                 if st.form_submit_button("Submit"):
-                    # Generate simple numeric ID based on timestamp
                     new_id = int(time.time())
+                    # Columns: ID, Stock, Qty, Ent, SL, Tgt, BkPrice, BkDate, BkBy, Sug, Tkn, Status, EntDate
                     row_data = [new_id, n, q, e, sl, tg, "", "", "", sug, tk, "Active", str(entry_dt)]
                     sheet.append_row(row_data)
                     st.success("Trade Added!")
@@ -230,23 +223,21 @@ if page == "📊 Dashboard":
                     opts = {f"{r['Stock Name']} (ID:{r['ID']})": r['ID'] for _, r in act.iterrows()}
                     sel_label = st.selectbox("Select", list(opts.keys()))
                     sel_id = opts[sel_label]
-
+                    
                     p_b = st.number_input("Book Price", 0.0)
                     b_b = st.selectbox("Booked By", ["AJ", "SA", "NS"])
-
+                    
                     if st.button("Confirm"):
-                        # Find row number
                         cell = sheet.find(str(sel_id))
                         r_idx = cell.row
-
-                        # Update columns (Assuming fixed column order from 'cols' list above)
-                        # Booked Price is col 7, Booked Date 8, Booked By 9, Status 12
                         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-                        sheet.update_cell(r_idx, 7, p_b)
-                        sheet.update_cell(r_idx, 8, now_str)
-                        sheet.update_cell(r_idx, 9, b_b)
-                        sheet.update_cell(r_idx, 12, "Done")
-
+                        
+                        # Updating specific cells (cols 7,8,9,12)
+                        sheet.update_cell(r_idx, 7, p_b)      # Booked Price
+                        sheet.update_cell(r_idx, 8, now_str)  # Booked Date
+                        sheet.update_cell(r_idx, 9, b_b)      # Booked By
+                        sheet.update_cell(r_idx, 12, "Done")  # Status
+                        
                         st.success("Booked!")
                         time.sleep(1)
                         st.rerun()
@@ -264,15 +255,45 @@ if page == "📊 Dashboard":
                     time.sleep(1)
                     st.rerun()
 
-    # VIEW LOGIC
+    # --- MAIN VIEW LOGIC ---
     if not df_calc.empty:
-        # Filters
+        # 1. Setup Filters
         st.sidebar.header("Filters")
         fs = st.sidebar.multiselect("Status", ["Active", "Done"], ["Active"])
         ft = st.sidebar.multiselect("Taken By", ["AJ", "SA", "NS"], ["AJ", "SA", "NS"])
+        
+        # 2. Capital Metrics (Active Trades Only)
+        st.markdown("### 💰 Capital Exposure (Active Trades)")
+        
+        # Filter strictly for ACTIVE status, but respect the 'Taken By' filter if user unchecks someone
+        active_mask = (df_calc["Status"] == "Active") & (df_calc["Entry Taken By"].isin(ft))
+        active_data = df_calc[active_mask]
 
-        view = df_styled[df_styled["Status"].isin(fs) & df_styled["Entry Taken By"].isin(ft)]
+        met_cols = st.columns(3)
+        takers = ["AJ", "SA", "NS"]
+
+        for i, taker in enumerate(takers):
+            # Sum Invested Amt for this taker where Status is Active
+            cap_used = active_data[active_data["Entry Taken By"] == taker]["Invested Amt"].sum()
+            
+            val_str = f"₹{cap_used:,.0f}"
+            if cap_used > 0:
+                met_cols[i].metric(f"{taker} Active Capital", val_str)
+            else:
+                met_cols[i].markdown(f"**{taker} Active:** <span style='color:gray'>₹0</span>", unsafe_allow_html=True)
+
+        st.write("---")
+
+        # 3. Data Table Display
+        # Apply both filters (Status + Taken By) for the table
+        view = df_styled[
+            df_styled["Status"].isin(fs) & 
+            df_styled["Entry Taken By"].isin(ft)
+        ]
+        
         st.dataframe(view.style.apply(apply_row_style, axis=1), use_container_width=True, height=500)
+    else:
+        st.info("No data available.")
 
 # --- 8. PAGE 2: INDIVIDUAL PERFORMANCE ---
 elif page == "👥 Individual Performance":
@@ -284,29 +305,24 @@ elif page == "👥 Individual Performance":
 
     if not df_calc.empty:
         for taker in takers_list:
-            # Filter data for this taker
             subset = df_styled[
                 (df_styled["Entry Taken By"] == taker) &
                 (df_styled["Status"] == "Done") &
                 (df_styled["Suggested By"].isin(selected_strategies))
-                ]
+            ]
             subset_calc = df_calc[
                 (df_calc["Entry Taken By"] == taker) &
                 (df_calc["Status"] == "Done") &
                 (df_calc["Suggested By"].isin(selected_strategies))
-                ]
+            ]
 
             st.markdown(f"### 👤 Executed By: {taker}")
             if not subset.empty:
-                # Calculate Metrics
                 pl_sum = subset_calc["P/L"].sum()
                 total_invested = subset_calc["Invested Amt"].sum()
                 roi_percent = (pl_sum / total_invested * 100) if total_invested > 0 else 0.0
-
-                # Determine Color
                 pl_color = "green" if pl_sum >= 0 else "red"
 
-                # Layout: Net Profit & ROI side-by-side
                 m1, m2 = st.columns([2, 4])
                 with m1:
                     st.markdown(f"**Net Profit:** <span style='color:{pl_color}'>₹{pl_sum:,.2f}</span>",
@@ -315,7 +331,6 @@ elif page == "👥 Individual Performance":
                     st.markdown(f"**ROI:** <span style='color:{pl_color}'>{roi_percent:.2f}%</span>",
                                 unsafe_allow_html=True)
 
-                # Show Data Table
                 st.dataframe(subset.style.apply(apply_row_style, axis=1), use_container_width=True)
             else:
                 st.info(f"No completed trades found for {taker}.")
@@ -370,18 +385,14 @@ elif page == "📅 Monthly Performance":
                 st.markdown(f"### 👤 Executed By: {taker}")
 
                 if not taker_subset.empty:
-                    # Metrics Calculation
                     total_pl = taker_calc["P/L"].sum()
                     total_inv = taker_calc["Invested Amt"].sum()
                     range_roi = (total_pl / total_inv * 100) if total_inv > 0 else 0.0
                     avg_days = taker_calc["Days Held"].mean()
-
-                    # Max Capital Calculation (Using the helper function)
                     max_cap_used = calculate_max_capital(taker_calc)
 
                     pl_color = "green" if total_pl >= 0 else "red"
 
-                    # Layout Metrics (5 Columns)
                     mc1, mc2, mc3, mc4, mc5 = st.columns(5)
                     mc1.metric("Total Trades", len(taker_subset))
                     mc2.markdown(
@@ -392,7 +403,6 @@ elif page == "📅 Monthly Performance":
                     mc4.metric("Max Capital Used", f"₹{max_cap_used:,.0f}")
                     mc5.metric("Avg Days Held", f"{int(avg_days)} days")
 
-                    # Show Data Table
                     st.dataframe(taker_subset.style.apply(apply_row_style, axis=1), use_container_width=True)
                 else:
                     st.info(f"No trades closed by {taker} in this date range.")
