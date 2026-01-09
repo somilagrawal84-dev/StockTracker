@@ -342,9 +342,11 @@ elif page == "👥 Individual Performance":
 # --- 9. PAGE 3: MONTHLY PERFORMANCE ---
 elif page == "📅 Monthly Performance":
     st.title("Monthly / Range Performance")
+
     if df_calc.empty:
         st.warning("No data available.")
     else:
+        # Date Filter Inputs
         c1, c2 = st.columns(2)
         with c1:
             today = date.today()
@@ -353,6 +355,7 @@ elif page == "📅 Monthly Performance":
         with c2:
             end_d = st.date_input("End Date", value=today)
 
+        # Filter Logic based on Date Range
         mask = []
         for _, row in df_calc.iterrows():
             if row["Status"] == "Done" and pd.notnull(row["Booked Date"]):
@@ -370,36 +373,64 @@ elif page == "📅 Monthly Performance":
 
         range_df_styled = df_styled[mask]
         range_df_calc = df_calc[mask]
+
         st.write("---")
 
         if not range_df_styled.empty:
             takers_list = ["AJ", "SA", "NS"]
+
             for taker in takers_list:
                 taker_subset = range_df_styled[range_df_styled["Entry Taken By"] == taker]
                 taker_calc = range_df_calc[range_df_calc["Entry Taken By"] == taker]
+
                 st.markdown(f"### 👤 Executed By: {taker}")
+
                 if not taker_subset.empty:
+                    # --- EXISTING METRICS ---
+                    total_trades = len(taker_subset)
                     total_pl = taker_calc["P/L"].sum()
                     total_inv = taker_calc["Invested Amt"].sum()
                     range_roi = (total_pl / total_inv * 100) if total_inv > 0 else 0.0
                     avg_days = taker_calc["Days Held"].mean()
                     max_cap_used = calculate_max_capital(taker_calc)
+                    
+                    # --- NEW METRICS (Avg P/L & Win %) ---
+                    avg_pl = taker_calc["P/L"].mean() if total_trades > 0 else 0.0
+                    
+                    # Count Winning Trades (P/L > 0)
+                    win_count = len(taker_calc[taker_calc["P/L"] > 0])
+                    win_rate = (win_count / total_trades * 100) if total_trades > 0 else 0.0
+
+                    # Formatting Colors
                     pl_color = "green" if total_pl >= 0 else "red"
-                    mc1, mc2, mc3, mc4, mc5 = st.columns(5)
-                    mc1.metric("Total Trades", len(taker_subset))
-                    mc2.markdown(f"**Net Profit:** <span style='color:{pl_color}; font-size: 18px'>₹{total_pl:,.2f}</span>", unsafe_allow_html=True)
-                    mc3.markdown(f"**ROI:** <span style='color:{pl_color}; font-size: 18px'>{range_roi:.2f}%</span>", unsafe_allow_html=True)
-                    mc4.metric("Max Capital Used", f"₹{max_cap_used:,.0f}")
-                    mc5.metric("Avg Days Held", f"{int(avg_days)} days")
+                    avg_pl_color = "green" if avg_pl >= 0 else "red"
+                    win_color = "green" if win_rate >= 50 else "orange" # Orange if below 50%
+
+                    # Layout Metrics (7 Columns now)
+                    mc1, mc2, mc3, mc4, mc5, mc6, mc7 = st.columns(7)
+                    
+                    mc1.metric("Total Trades", total_trades)
+                    
+                    mc2.markdown(f"**Win Rate:** <span style='color:{win_color}; font-size: 18px'>{win_rate:.1f}%</span>", unsafe_allow_html=True)
+                    
+                    mc3.markdown(f"**Avg P/L:** <span style='color:{avg_pl_color}; font-size: 18px'>₹{avg_pl:,.0f}</span>", unsafe_allow_html=True)
+
+                    mc4.markdown(
+                        f"**Net Profit:** <span style='color:{pl_color}; font-size: 18px'>₹{total_pl:,.0f}</span>",
+                        unsafe_allow_html=True)
+                        
+                    mc5.markdown(f"**ROI:** <span style='color:{pl_color}; font-size: 18px'>{range_roi:.2f}%</span>",
+                                 unsafe_allow_html=True)
+                                 
+                    mc6.metric("Max Capital", f"₹{max_cap_used:,.0f}")
+                    mc7.metric("Avg Days", f"{int(avg_days)}")
+
                     st.dataframe(taker_subset.style.apply(apply_row_style, axis=1), use_container_width=True)
                 else:
                     st.info(f"No trades closed by {taker} in this date range.")
+
                 st.write("---")
+
         else:
             st.info("No closed trades found in this date range.")
 
-# --- 10. AUTO-REFRESH ---
-time.sleep(1)
-if rem <= 0:
-    st.session_state.last_sync = time.time()
-    st.rerun()
